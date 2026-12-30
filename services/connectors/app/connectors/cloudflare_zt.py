@@ -33,10 +33,15 @@ a push pipeline with an Enterprise floor, so the pull connector uses
 GraphQL.
 
 GraphQL has no cursor on this dataset. Paging is by time: ask for rows
-ordered by ``datetime`` ascending, then move the lower bound to the last
+ordered by ``datetime`` descending, then move the upper bound to the last
 row seen. Rows sharing a timestamp would otherwise repeat across pages, so
 emitted ``rayName`` values are remembered for the duration of the poll and
 a repeat is dropped rather than re-emitted.
+
+Neither stream shows an event the moment it happens, so consecutive polls
+overlap and the cursor drops what an earlier poll already delivered. Both
+streams are read newest first: if a window holds more than one poll may
+read, what is left out is the part earlier polls have already covered.
 
 A single ``mode`` field on the connector selects which stream is active
 for a given instance — operators add one Cloudflare account-id + token,
@@ -83,9 +88,12 @@ _GRAPHQL = f"{_BASE}/graphql"
 _PER_PAGE = 100
 _MAX_PAGES = 20
 
+#: How far behind the poll window an event may still be appearing.
+_LATE_EVENT_ALLOWANCE_S = 1800
+
 #: ``firewallEventsAdaptive`` rows for one zone and time window.
 #:
-#: Ordered ascending so the last row of a page is the next page's lower
+#: Ordered descending so the last row of a page is the next page's upper
 #: bound; ``datetime_geq``/``datetime_leq`` are the only paging controls the
 #: dataset offers. The field list is the subset :meth:`_normalize_waf` reads
 #: — asking for columns nothing renders costs the operator's rate limit and
@@ -97,7 +105,7 @@ query AiSOCFirewallEvents($zoneTag: String!, $since: Time!, $until: Time!, $limi
       firewallEventsAdaptive(
         filter: { datetime_geq: $since, datetime_leq: $until }
         limit: $limit
-        orderBy: [datetime_ASC]
+        orderBy: [datetime_DESC]
       ) {
         action
         clientAsn
@@ -136,6 +144,10 @@ class CloudflareZTConnector(BaseConnector):
     connector_id = "cloudflare_zt"
     connector_name = "Cloudflare WAF + Zero Trust"
     connector_category = "network"
+
+    #: Events can appear after a newer one was already read, so what has been
+    #: delivered is remembered by ray id rather than by a time watermark.
+    dedup_identity_field = ("rayName", "ray_id", "id")
 
     @classmethod
     def schema(cls) -> ConnectorSchema:
@@ -347,12 +359,16 @@ class CloudflareZTConnector(BaseConnector):
         return list(zones[0].get("firewallEventsAdaptive") or [])
 
     async def fetch_alerts(self, since_seconds: int = 300) -> list[dict[str, Any]]:
-        if self._mode == "waf":
-            return await self._fetch_waf(since_seconds)
-        return await self._fetch_access(since_seconds)
+        # Two intervals cover a run the scheduler skipped; the allowance covers
+        # events that appeared after their window was read. The cursor drops
+        # what the overlap reads again.
+        lookback = self.contiguous_since_seconds(since_seconds) + _LATE_EVENT_ALLOWANCE_S
+        rows = await (self._fetch_waf(lookback) if self._mode == "waf" else self._fetch_access(lookback))
+        return [self.normalize(row) for row in self.apply_checkpoint(rows)]
 
     async def _fetch_waf(self, since_seconds: int) -> list[dict[str, Any]]:
-        until = datetime.now(UTC)
+        # Whole seconds, the resolution of both the filter and the column.
+        until = datetime.now(UTC).replace(microsecond=0)
         since = until - timedelta(seconds=since_seconds)
         out: list[dict[str, Any]] = []
         seen: set[str] = set()
@@ -380,27 +396,37 @@ class CloudflareZTConnector(BaseConnector):
                 # `seen` and adding afterwards lets a ray repeated *within* a
                 # page through, which is the same duplicate the boundary row
                 # produces and has to be dropped the same way.
-                fresh = 0
                 for row in rows:
                     ray = row.get("rayName") or ""
                     if ray:
                         if ray in seen:
                             continue
                         seen.add(ray)
-                    fresh += 1
-                    out.append(self.normalize(row))
+                    out.append(row)
                 if len(rows) < _PER_PAGE:
                     break
-                # No cursor on this dataset: the next window starts at the
-                # last row's timestamp. `datetime_geq` is inclusive, so the
-                # boundary row comes back again and `seen` drops it. A page
-                # whose rows all share one timestamp cannot advance, and
-                # would otherwise spin until `_MAX_PAGES`.
-                last = (rows[-1] or {}).get("datetime")
-                if not last or not fresh:
+                # No cursor on this dataset: the next window ends at the last
+                # row's timestamp. `datetime_leq` is inclusive, so the boundary
+                # row comes back again and `seen` drops it. A page whose rows
+                # all share the bound's own second cannot advance, so the
+                # bound steps past that second to reach what is older.
+                last = _parse_iso((rows[-1] or {}).get("datetime") or "")
+                if last is None:
                     break
-                since = _parse_iso(last) or since
+                until = last if last < until else until - timedelta(seconds=1)
+                if until < since:
+                    break
+            else:
+                self._log_page_cap(len(out))
         return out
+
+    def _log_page_cap(self, rows: int) -> None:
+        logger.warning(
+            "cloudflare_zt.page_cap_reached",
+            mode=self._mode,
+            rows=rows,
+            detail="older events in this window were not read by this poll",
+        )
 
     async def _fetch_access(self, since_seconds: int) -> list[dict[str, Any]]:
         since = self._iso(datetime.now(UTC) - timedelta(seconds=since_seconds))
@@ -422,8 +448,7 @@ class CloudflareZTConnector(BaseConnector):
                     break
                 body = resp.json() or {}
                 events = body.get("result") or []
-                for ev in events:
-                    out.append(self.normalize(ev))
+                out.extend(events)
                 # Cloudflare returns ``result_info.cursor`` for keyset paging
                 # on the Access audit endpoint. When the cursor is present the
                 # server is telling us there is more — trust it even if this
@@ -433,6 +458,8 @@ class CloudflareZTConnector(BaseConnector):
                 cursor = info.get("cursor") or info.get("next_cursor")
                 if not cursor:
                     break
+            else:
+                self._log_page_cap(len(out))
         return out
 
     # ----------------------- normalize --------------------------

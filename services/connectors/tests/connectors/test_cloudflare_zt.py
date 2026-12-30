@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -122,7 +123,11 @@ async def test_waf_fetch_posts_graphql_and_pages_by_datetime(fixture):
     connector did before, under a test that passed.
     """
     c = CloudflareZTConnector(mode="waf", account_id="a", api_token="t", zone_id="z")
-    rows = fixture["waf_graphql"]
+    now = datetime.now(UTC)
+    rows = [
+        {**row, "datetime": (now - timedelta(minutes=n)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        for n, row in enumerate(fixture["waf_graphql"], start=1)
+    ]
     page1 = rows * 34  # 102 rows, over the 100 page size, so a second page is asked for
     sent: list[dict] = []
 
@@ -141,7 +146,8 @@ async def test_waf_fetch_posts_graphql_and_pages_by_datetime(fixture):
     assert first["variables"]["since"] < first["variables"]["until"]
     # Page 2 resumes at the last row's timestamp, which is the only paging
     # control this dataset has.
-    assert sent[1]["variables"]["since"] == rows[-1]["datetime"]
+    assert "datetime_DESC" in first["query"]
+    assert sent[1]["variables"]["until"] == rows[-1]["datetime"]
     # 3 distinct rayNames on page 1; page 2 repeats one of them and it is
     # dropped rather than emitted twice.
     assert len(out) == 3, f"rayName de-duplication did not hold: {len(out)}"

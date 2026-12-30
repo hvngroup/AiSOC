@@ -74,9 +74,10 @@ Add a **second** instance:
 
 ## Polling details
 
-- WAF mode pages **by time**: `firewallEventsAdaptive` has no cursor, so rows come back ordered by `datetime` ascending and the next request's lower bound is the last row's timestamp. That bound is inclusive, so the boundary row repeats; emitted `rayName` values are remembered for the duration of a poll and a repeat is dropped.
+- WAF mode pages **by time**: `firewallEventsAdaptive` has no cursor, so rows come back ordered by `datetime` descending and the next request's upper bound is the last row's timestamp. That bound is inclusive, so the boundary row repeats; emitted `rayName` values are remembered for the duration of a poll and a repeat is dropped.
 - Access mode walks the endpoint's own `result_info.cursor`. An empty cursor is end-of-stream.
-- Both modes stop after 20 pages of 100 rows, so one poll reads at most 2,000 events per instance.
+- Both modes read newest first and stop after 20 pages of 100 rows, so one poll reads at most 2,000 events per instance. Reaching that cap is logged as `cloudflare_zt.page_cap_reached`.
+- Neither stream shows an event the moment it happens. Each poll looks back over two intervals plus 30 minutes, and events already ingested are recognised by their ray id, so an event that appears up to 30 minutes late is ingested once.
 
 ## Severity heuristics
 
