@@ -261,6 +261,9 @@ class TestUnorderedSourcesDoNotCarryAWatermark:
         # A time-windowed read, but an audit entry can appear after a newer
         # one was already read. See tests/test_cloudflare_late_events.py.
         "cloudflare": ("id",),
+        # A time-windowed read, but an event can appear after a newer one was
+        # already read. See tests/test_cloudflare_zt_late_events.py.
+        "cloudflare_zt": ("rayName", "ray_id", "id"),
         "gcp_pubsub": ("record_id",),
     }
 

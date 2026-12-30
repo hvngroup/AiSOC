@@ -5,11 +5,13 @@ services:
   connectors:
     environment:
       DATABASE_URL: "postgresql+asyncpg://aisoc_app:${AISOC_APP_DB_PASSWORD:?set AISOC_APP_DB_PASSWORD}@postgres:5432/aisoc?ssl=verify-full"
-    # The published image predates the Cloudflare and Google Workspace fixes.
+    # The published image predates the Cloudflare, Cloudflare WAF and Access,
+    # and Google Workspace fixes.
     # Each module is self-contained, so it is laid over the image's copy. Drop
     # these mounts once AISOC_VERSION names a release that contains them.
     volumes:
       - ./services/connectors/app/connectors/cloudflare.py:/app/app/connectors/cloudflare.py:ro
+      - ./services/connectors/app/connectors/cloudflare_zt.py:/app/app/connectors/cloudflare_zt.py:ro
       - ./services/connectors/app/connectors/google_workspace.py:/app/app/connectors/google_workspace.py:ro
       # Linux Auditd reads the host's log read-only and keeps its position on a
       # volume: the default cursor sits beside the log, where a read-only mount
