@@ -236,7 +236,7 @@ class TestTheEnvelopeTheEngineReplays:
 
 
 class TestPaging:
-    """Poll windows abut, so a row left on an unread page is never requested again."""
+    """A row left on an unread page is out of reach once the poll window moves on."""
 
     @staticmethod
     def _serve(total: int, page_size: int, *, fail_on: int | None = None):

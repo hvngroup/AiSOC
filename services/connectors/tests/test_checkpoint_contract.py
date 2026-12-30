@@ -262,6 +262,9 @@ class TestUnorderedSourcesDoNotCarryAWatermark:
         # three seconds later. See tests/test_aws_cloudtrail_late_delivery.py.
         "aws_cloudtrail": ("EventId",),
         "aws_cloudtrail_s3": ("object_key",),
+        # A time-windowed read, but an audit entry can appear after a newer
+        # one was already read. See tests/test_cloudflare_late_events.py.
+        "cloudflare": ("id",),
         "gcp_pubsub": ("record_id",),
     }
 

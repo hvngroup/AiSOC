@@ -68,7 +68,8 @@ curl -H "Authorization: Bearer $TOKEN" https://api.cloudflare.com/client/v4/acco
 ## Polling details
 
 - Default interval: **300 seconds**.
-- The connector calls `GET /accounts/:id/audit_logs?since=<lastpoll>&direction=desc&per_page=1000&page=<n>` until a page comes back short, up to 25 pages (25,000 events) per poll. Reaching that limit is logged as `cloudflare.page_cap_reached`.
+- The connector calls `GET /accounts/:id/audit_logs?since=<start>&direction=desc&per_page=1000&page=<n>` until a page comes back short, up to 25 pages (25,000 events) per poll. Reaching that limit is logged as `cloudflare.page_cap_reached`.
+- Each poll reaches back two intervals plus 30 minutes, so an entry Cloudflare publishes late, or one from a skipped run, is still read. Events already ingested are recognised by their audit log `id` and not ingested twice.
 - If a later page fails, the events already read are kept and the failure is logged.
 
 ## Severity heuristics

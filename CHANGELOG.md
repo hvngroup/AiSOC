@@ -346,6 +346,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Cloudflare audit events that appear late are no longer lost.** Each poll
+  asked for exactly the last interval, so an entry published after its window
+  was read, or during a run the scheduler skipped, was never requested again.
+  Polls now overlap, and events already ingested are recognised by their id.
 - **Cloudflare audit events are read in the vocabulary Cloudflare writes.** The
   connector compared action names against a spelling the API does not return,
   so every event was `info` and none of the shipped Cloudflare detections
