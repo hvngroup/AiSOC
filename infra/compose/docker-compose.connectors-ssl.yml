@@ -1,0 +1,7 @@
+# Apply after docker-compose.tls.yml. The connectors service hands DATABASE_URL
+# straight to SQLAlchemy's asyncpg dialect, which accepts `ssl=` and rejects the
+# libpq name `sslmode=`. Same verification level, the name the driver takes.
+services:
+  connectors:
+    environment:
+      DATABASE_URL: "postgresql+asyncpg://aisoc_app:${AISOC_APP_DB_PASSWORD:?set AISOC_APP_DB_PASSWORD}@postgres:5432/aisoc?ssl=verify-full"
