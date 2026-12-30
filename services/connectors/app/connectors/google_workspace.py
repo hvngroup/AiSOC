@@ -97,6 +97,13 @@ def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
+def _scope_list(value: Any) -> list[str]:
+    """The OAuth scopes in a ``scope`` parameter, sent as a list or one string."""
+    if isinstance(value, str):
+        return value.split()
+    return [str(scope) for scope in value] if isinstance(value, list) else []
+
+
 class GoogleWorkspaceConnector(BaseConnector):
     """Google Workspace (Admin SDK Reports API) audit log connector."""
 
@@ -362,33 +369,48 @@ class GoogleWorkspaceConnector(BaseConnector):
 
     # ----------------------- normalize --------------------------
 
-    # Workspace event names that we always treat as high-severity. These are
-    # all admin-console actions or auth events that materially change the
-    # security posture of the org.
-    _HIGH_RISK_EVENTS = (
-        # admin app
-        "GRANT_ADMIN_PRIVILEGE",
-        "REVOKE_ADMIN_PRIVILEGE",
-        "CREATE_ROLE",
-        "DELETE_ROLE",
-        "ASSIGN_ROLE",
-        "DELEGATE_ADMIN_PRIVILEGES",
-        # 2sv / mfa weakening
-        "ENFORCE_STRONG_AUTHENTICATION",
-        "UNENROLL_USER_FROM_STRONG_AUTH",
-        "ALLOW_STRONG_AUTHENTICATION",
-        "DISABLE_USER_2SV",
-        # password resets and account changes
-        "RESET_PASSWORD",
-        "CHANGE_PASSWORD",
-        "SUSPEND_USER",
-        "UNSUSPEND_USER",
-        # OAuth grants are the textbook M365 / Workspace BEC vector
-        "authorize",
-        "activity",
-        # mobile
-        "DEVICE_COMPROMISED_EVENT",
-        "FAILED_PASSWORD_ATTEMPTS_EVENT",
+    # Workspace event names that are always high: admin-console actions that
+    # change who holds privilege or how accounts are protected, and a managed
+    # device reported compromised. High is the severity fusion promotes to an
+    # alert, so a name belongs here only if one occurrence deserves a look.
+    #
+    # Compared whole, never as a substring. `token` writes one `activity`
+    # event per Google API call an authorised application makes, and matching
+    # that word inside other names made ordinary traffic high.
+    _HIGH_RISK_EVENTS = frozenset(
+        {
+            # admin roles and privileges
+            "GRANT_ADMIN_PRIVILEGE",
+            "REVOKE_ADMIN_PRIVILEGE",
+            "GRANT_DELEGATED_ADMIN_PRIVILEGES",
+            "CREATE_ROLE",
+            "DELETE_ROLE",
+            "ASSIGN_ROLE",
+            "UNASSIGN_ROLE",
+            # 2-step verification
+            "ENFORCE_STRONG_AUTHENTICATION",
+            "ALLOW_STRONG_AUTHENTICATION",
+            "UNENROLL_USER_FROM_STRONG_AUTH",
+            "TURN_OFF_2_STEP_VERIFICATION",
+            # an administrator acting on someone's account
+            "CHANGE_PASSWORD",
+            "SUSPEND_USER",
+            "UNSUSPEND_USER",
+            # mobile
+            "DEVICE_COMPROMISED_EVENT",
+        }
+    )
+
+    # Scopes an application asks for to sign a user in. A grant of nothing
+    # else gives it no access to mail, files or the directory.
+    _SIGN_IN_SCOPES = frozenset(
+        {
+            "openid",
+            "email",
+            "profile",
+            "https://www.googleapis.com/auth/userinfo.email",
+            "https://www.googleapis.com/auth/userinfo.profile",
+        }
     )
 
     # login app event names that mean "this auth attempt was suspicious"
@@ -411,22 +433,6 @@ class GoogleWorkspaceConnector(BaseConnector):
         events_list = raw.get("events") or []
         primary_event = events_list[0] if events_list else {}
         event_name = primary_event.get("name", "")
-
-        # Severity heuristic mirrors the M365 connector: high-risk admin
-        # ops and OAuth grants → high; suspicious login → medium; failed
-        # logins → low; everything else → info.
-        severity = "info"
-        if any(h.lower() in event_name.lower() for h in self._HIGH_RISK_EVENTS):
-            severity = "high"
-        elif application == "login" and event_name in self._SUSPICIOUS_LOGIN_EVENTS:
-            severity = "medium" if event_name != "login_failure" else "low"
-        elif application == "drive" and event_name in (
-            "change_acl_editors",
-            "change_user_access",
-            "create_link_sharing",
-            "shared_drive_settings_change",
-        ):
-            severity = "medium"
 
         # Pull the IP address out of the activity envelope; not all events
         # have it, but login/admin/drive almost always do.
@@ -460,6 +466,32 @@ class GoogleWorkspaceConnector(BaseConnector):
             else:
                 value = parameter.get("value")
             params[f"param_{name.lower()}"] = value
+
+        # Severity heuristic mirrors the M365 connector: high-risk admin
+        # ops and OAuth grants that reach data → high; suspicious login →
+        # medium; failed logins → low; everything else → info.
+        severity = "info"
+        if event_name in self._HIGH_RISK_EVENTS:
+            severity = "high"
+        elif application == "token" and event_name == "authorize":
+            # Consent is the usual way into a mailbox without a password. A
+            # grant that does not state its scopes is treated as one of those.
+            scopes = _scope_list(params.get("param_scope"))
+            severity = "info" if scopes and self._SIGN_IN_SCOPES.issuperset(scopes) else "high"
+        elif application == "login" and event_name in self._SUSPICIOUS_LOGIN_EVENTS:
+            severity = "medium" if event_name != "login_failure" else "low"
+        elif application == "drive" and event_name in (
+            "change_acl_editors",
+            "change_user_access",
+            "create_link_sharing",
+            "shared_drive_settings_change",
+        ):
+            severity = "medium"
+        elif application == "mobile" and event_name == "SUSPICIOUS_ACTIVITY_EVENT":
+            severity = "medium"
+        elif application == "mobile" and event_name == "FAILED_PASSWORD_ATTEMPTS_EVENT":
+            # Failed screen unlocks on the handset, not failed sign-ins.
+            severity = "low"
 
         return {
             "source": self.connector_id,

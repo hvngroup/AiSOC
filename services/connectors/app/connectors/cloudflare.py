@@ -34,6 +34,10 @@ logger = structlog.get_logger()
 _BASE = "https://api.cloudflare.com/client/v4"
 #: The most the endpoint accepts.
 _PER_PAGE = 1000
+#: How far behind the poll window an audit entry may still be appearing.
+#: Cloudflare states no figure, so this is a margin rather than a vendor fact;
+#: the overlap it adds costs a re-read, never a second event.
+_LATE_ENTRY_ALLOWANCE_S = 1800
 
 #: Spellings of the operation inside ``action.type``, folded to one form.
 _VERBS = {
@@ -192,6 +196,11 @@ class CloudflareConnector(BaseConnector):
         # Cloudflare account audit logs (admin / config changes).
         return (Capability.PULL_AUDIT,)
 
+    #: Ingest cursor: the ids already ingested, not an event-time watermark. A
+    #: late entry is older than ones already read, and a watermark would drop
+    #: it as seen.
+    dedup_identity_field = ("id",)
+
     def __init__(self, account_id: str, api_token: str):
         self._account_id = account_id
         self._api_token = api_token
@@ -257,7 +266,11 @@ class CloudflareConnector(BaseConnector):
             return {"success": False, "connector": self.connector_id, "error": str(exc)}
 
     async def fetch_alerts(self, since_seconds: int = 300) -> list[dict[str, Any]]:
-        since = (datetime.now(UTC) - timedelta(seconds=since_seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # Two intervals cover a run the scheduler skipped; the allowance covers
+        # entries that appeared after their window was read. The cursor drops
+        # what the overlap reads again.
+        lookback = self.contiguous_since_seconds(since_seconds) + _LATE_ENTRY_ALLOWANCE_S
+        since = (datetime.now(UTC) - timedelta(seconds=lookback)).strftime("%Y-%m-%dT%H:%M:%SZ")
         entries: dict[str, dict[str, Any]] = {}
 
         async with httpx.AsyncClient(timeout=30.0) as client:
@@ -271,7 +284,7 @@ class CloudflareConnector(BaseConnector):
                 except httpx.HTTPError as exc:
                     if page == 1:
                         raise
-                    # Keep what was read; the window is not requested again.
+                    # Keep what was read; the next poll's overlap asks again.
                     logger.warning("cloudflare.next_page_error", page=page, rows=len(entries), error=str(exc))
                     break
                 if resp.status_code != 200:
@@ -293,7 +306,7 @@ class CloudflareConnector(BaseConnector):
             else:
                 logger.warning("cloudflare.page_cap_reached", pages=DEFAULT_MAX_PAGES, rows=len(entries))
 
-        return [self.normalize(e) for e in entries.values()]
+        return [self.normalize(e) for e in self.apply_checkpoint(list(entries.values()))]
 
     # ----------------------- normalize --------------------------
 

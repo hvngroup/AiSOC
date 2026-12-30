@@ -5,8 +5,9 @@ services:
   connectors:
     environment:
       DATABASE_URL: "postgresql+asyncpg://aisoc_app:${AISOC_APP_DB_PASSWORD:?set AISOC_APP_DB_PASSWORD}@postgres:5432/aisoc?ssl=verify-full"
-    # The published image predates the Cloudflare vocabulary fix. The module is
-    # self-contained, so it is laid over the image's copy. Drop this mount once
-    # AISOC_VERSION names a release that contains the fix.
+    # The published image predates the Cloudflare and Google Workspace fixes.
+    # Each module is self-contained, so it is laid over the image's copy. Drop
+    # these mounts once AISOC_VERSION names a release that contains them.
     volumes:
       - ./services/connectors/app/connectors/cloudflare.py:/app/app/connectors/cloudflare.py:ro
+      - ./services/connectors/app/connectors/google_workspace.py:/app/app/connectors/google_workspace.py:ro
