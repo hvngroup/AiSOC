@@ -346,6 +346,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Cloudflare WAF and Access events that appear late are no longer lost.**
+  Each poll asked for exactly the last interval, so an event Cloudflare
+  published after its window was read, or during a run the scheduler skipped,
+  was never requested again. Polls now overlap by 30 minutes and events
+  already ingested are recognised by their ray id. Both streams are read
+  newest first, and a WAF second holding more events than a page no longer
+  ends the poll early.
 - **Containment had no scenario for an AI agent's delegated actions.** The two
   delegation detections reached the containment playbook with no scenario and
   no identity to act on. Their alerts now name the agent's own principal, and
