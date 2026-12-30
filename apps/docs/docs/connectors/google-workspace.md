@@ -71,12 +71,18 @@ The Reports API will not return events unless the credential is acting as a supe
 
 | Event | Severity |
 |---|---|
-| `CHANGE_USER_2_STEP_VERIFICATION` from `enabled` → `disabled` | `high` |
-| `GRANT_ADMIN_PRIVILEGE`, `ASSIGN_ROLE` on a privileged role | `high` |
-| `login_failure` clusters from a single user (3+ in a window) | `medium` |
-| `suspicious_login` challenge result `passed` | `medium` |
-| `authorize` (OAuth) on a non-internal third-party app with broad scopes | `medium` |
-| Routine file open/edit | dropped |
+| Admin privilege or role changes, for example `GRANT_ADMIN_PRIVILEGE`, `GRANT_DELEGATED_ADMIN_PRIVILEGES`, `ASSIGN_ROLE` | `high` |
+| 2-step verification changes, for example `TURN_OFF_2_STEP_VERIFICATION`, `UNENROLL_USER_FROM_STRONG_AUTH`, `ENFORCE_STRONG_AUTHENTICATION` | `high` |
+| `CHANGE_PASSWORD`, `SUSPEND_USER`, `UNSUSPEND_USER` by an administrator | `high` |
+| `authorize` (OAuth) with any scope beyond sign-in, or with no scope stated | `high` |
+| `DEVICE_COMPROMISED_EVENT` | `high` |
+| `suspicious_login`, `gov_attack_warning`, `login_challenge` and similar | `medium` |
+| Drive sharing changes: `change_acl_editors`, `change_user_access`, `create_link_sharing`, `shared_drive_settings_change` | `medium` |
+| `SUSPICIOUS_ACTIVITY_EVENT` on a mobile device | `medium` |
+| `login_failure`, failed screen unlocks (`FAILED_PASSWORD_ATTEMPTS_EVENT`) | `low` |
+| Everything else, including `authorize` with sign-in scopes only and `activity` (one per API call an application makes) | `info` |
+
+`high` events become alerts on their own. An event below that becomes one when a detection rule matches it, which is how `suspicious_login` and `gov_attack_warning` raise alerts.
 
 ## Troubleshooting
 

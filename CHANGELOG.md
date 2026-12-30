@@ -346,6 +346,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Google Workspace application traffic is no longer high severity.** The
+  connector compared event names by substring against a list holding
+  `activity`, which Google writes for every API call an authorised application
+  makes, so each call became an alert. Names are now matched whole. `activity`
+  and OAuth grants limited to sign-in scopes are `info`; a grant that reaches
+  data stays `high`. Delegated admin grants and 2-step verification turned off
+  by an administrator are now `high`: the list held names Google does not use.
 - **Containment had no scenario for an AI agent's delegated actions.** The two
   delegation detections reached the containment playbook with no scenario and
   no identity to act on. Their alerts now name the agent's own principal, and
