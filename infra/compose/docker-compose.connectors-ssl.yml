@@ -11,3 +11,13 @@ services:
     volumes:
       - ./services/connectors/app/connectors/cloudflare.py:/app/app/connectors/cloudflare.py:ro
       - ./services/connectors/app/connectors/google_workspace.py:/app/app/connectors/google_workspace.py:ro
+      # Linux Auditd reads the host's log read-only and keeps its position on a
+      # volume: the default cursor sits beside the log, where a read-only mount
+      # refuses the write and every poll replays the file. Set the connector's
+      # cursor path under /var/lib/aisoc/auditd. The directory is mounted, not
+      # the file, so rotation is followed. Install auditd on the host first.
+      - /var/log/audit:/var/log/audit:ro
+      - auditd_cursor:/var/lib/aisoc/auditd
+
+volumes:
+  auditd_cursor:
