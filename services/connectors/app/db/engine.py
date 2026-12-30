@@ -16,20 +16,29 @@ from __future__ import annotations
 
 import os
 from threading import Lock
+from typing import Any
 
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 _engine: AsyncEngine | None = None
 _engine_lock = Lock()
 
 
-def _resolve_database_url() -> str:
-    """Pick up DATABASE_URL with a sensible fallback.
+def _resolve_database_url() -> tuple[URL, dict[str, Any]]:
+    """Pick up DATABASE_URL and the ``connect_args`` that go with it.
 
     docker-compose.yml passes ``DATABASE_URL=postgresql+asyncpg://...`` which
     is what we want. If a deployment ships a plain ``postgresql://`` URL we
     rewrite the driver prefix to use asyncpg, since the connectors service
     only uses async I/O.
+
+    SQLAlchemy hands query parameters to ``asyncpg.connect()`` as keyword
+    arguments, and asyncpg rejects two that libpq accepts. ``sslmode`` is
+    passed on under asyncpg's name for it, ``ssl``. The value is not checked
+    here: asyncpg refuses a mode it does not know, whereas dropping one would
+    leave its default, which permits cleartext. ``channel_binding`` has no
+    asyncpg equivalent and is removed.
     """
     url = os.getenv("DATABASE_URL")
     if not url:
@@ -38,7 +47,12 @@ def _resolve_database_url() -> str:
         url = "postgresql+asyncpg://" + url[len("postgresql://") :]
     elif url.startswith("postgres://"):
         url = "postgresql+asyncpg://" + url[len("postgres://") :]
-    return url
+
+    parsed = make_url(url)
+    connect_args: dict[str, Any] = {}
+    if "sslmode" in parsed.query:
+        connect_args["ssl"] = parsed.query["sslmode"]
+    return parsed.difference_update_query(["sslmode", "channel_binding"]), connect_args
 
 
 def get_engine() -> AsyncEngine:
@@ -49,11 +63,11 @@ def get_engine() -> AsyncEngine:
     with _engine_lock:
         if _engine is not None:  # pragma: no cover - racing init
             return _engine
-        url = _resolve_database_url()
+        url, connect_args = _resolve_database_url()
         # ``pool_pre_ping`` so we don't hand the scheduler a dead conn after
         # a Postgres restart; ``echo`` stays off — connector polling is high
         # frequency and we don't want SQL spam in prod logs.
-        _engine = create_async_engine(url, pool_pre_ping=True, echo=False)
+        _engine = create_async_engine(url, pool_pre_ping=True, echo=False, connect_args=connect_args)
         return _engine
 
 

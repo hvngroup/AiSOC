@@ -346,6 +346,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The connectors service could not reach Postgres under the encrypted-transport
+  profile.** It passed `sslmode` from `DATABASE_URL` straight to asyncpg, which
+  has no such argument, so every query raised `TypeError`. The mode now reaches
+  the driver, including `verify-full`, and an unknown one is refused rather than
+  dropped.
 - **Containment had no scenario for an AI agent's delegated actions.** The two
   delegation detections reached the containment playbook with no scenario and
   no identity to act on. Their alerts now name the agent's own principal, and
