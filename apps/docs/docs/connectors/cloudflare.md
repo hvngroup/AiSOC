@@ -10,16 +10,22 @@ The Cloudflare connector pulls **account-scope audit log entries** from the Clou
 
 ## What you get
 
-| Resource type | Examples |
-|---|---|
-| `account` | Member added, role changed, 2FA disabled |
-| `zone` | DNS record create/delete, SSL setting change |
-| `firewall` | WAF rule create/edit, rate-limit change |
-| `access` | Cloudflare Access policy edit, identity provider change |
-| `r2` / `workers` | Bucket policy change, Worker route deploy |
-| `api_token` | Token created, scope granted, token revoked |
+Cloudflare identifies a change by a verb and a resource type that only mean something together: `delete` is written for a DNS record, a zone and an R2 bucket alike. The connector joins them into one `action`, which is what detection rules match on.
 
-Events are normalized with `source: cloudflare`, `category: saas`.
+| Cloudflare writes | `action` |
+|---|---|
+| `delete` on `dns.record` | `dns_record.delete` |
+| `delete` on `zone` | `zone.delete` |
+| `token_create` on `account` | `token.create` |
+| `access_create_policy` on `access` | `access_policy.create`, with `decision` (`allow`, `deny`, `bypass`, `non_identity`) |
+| `rulesets_update` that switches off a rule in a protective phase | `waf_rule.disable` |
+| `rulesets_update` that deletes one | `waf_rule.delete` |
+
+Events are normalized with `source: cloudflare` and `event_type: cloudflare.<action>`. The original entry is kept unchanged under `raw_event`.
+
+:::note What the account log does not contain
+Creating, editing or revoking a **personal** API token (**My Profile → API Tokens**) is an action on a user, not on the account, and does not appear in the account audit log. Tokens created under **Manage Account → Account API Tokens** do appear. Review personal tokens in the Cloudflare dashboard.
+:::
 
 ## Prerequisites
 
@@ -27,7 +33,7 @@ Events are normalized with `source: cloudflare`, `category: saas`.
 - A **Cloudflare API token** with at minimum:
   - **Account → Audit Logs → Read**
   - (Optional) **Account → Account Settings → Read** for member resolution
-- The token must be **account-scoped**, not user-scoped, so it survives if the creating user leaves the team.
+- The token must be created under **My Profile → API Tokens** and restricted to the one account. **Test connection** verifies it against `/user/tokens/verify`, which does not recognise tokens created under **Manage Account → Account API Tokens**. A personal token stops working if its owner leaves the account, so create it from a service user.
 
 We strongly recommend creating a dedicated `aisoc-readonly` token with only the audit-log scope. Do not reuse your global API key.
 
@@ -62,24 +68,31 @@ curl -H "Authorization: Bearer $TOKEN" https://api.cloudflare.com/client/v4/acco
 ## Polling details
 
 - Default interval: **300 seconds**.
-- The connector calls `GET /accounts/:id/audit_logs?since=<lastpoll>&before=<now>&direction=desc&per_page=100`, paginating until exhaustion or an upper bound of 1000 events per poll.
-- Cloudflare returns audit events with **near-zero latency** (typically &lt;30 sec from action), making this one of the lower-latency connectors in the catalog.
+- The connector calls `GET /accounts/:id/audit_logs?since=<lastpoll>&direction=desc&per_page=1000&page=<n>` until a page comes back short, up to 25 pages (25,000 events) per poll. Reaching that limit is logged as `cloudflare.page_cap_reached`.
+- If a later page fails, the events already read are kept and the failure is logged.
 
 ## Severity heuristics
 
 | Action | Severity |
 |---|---|
-| `member.add` with `Super Administrator` role | `high` |
-| `api_token.create` with broad scopes (e.g. `Account.*`) | `high` |
-| `account.2fa.disable` | `high` |
-| `zone.firewall.rule.delete` on production zone | `medium` |
-| `dns.record.delete` of an MX/A record on production zone | `medium` |
-| `worker.route.create` pointing to an unverified worker | `medium` |
-| Routine `zone.settings.read` | dropped |
+| `zone.delete`, `zone_hold.delete` | `high` |
+| `dns_record.delete` | `high` |
+| `dns_record.delete` of an `_acme-challenge` TXT record | `info` |
+| `token.create`, `token.update`, `token.delete`, `access_service_token.create` | `high` |
+| `member.add`, `member.remove`, `member_role.update`, `owner.change` | `high` |
+| `waf_rule.disable`, `waf_rule.delete` | `high` |
+| An Access policy whose decision is `bypass` | `high` |
+| Removing any Access policy, application or identity provider | `high` |
+| Any other action that Cloudflare reports as failed | `low` |
+| Everything else | `info` |
+
+`_acme-challenge` TXT records are created and deleted on every certificate renewal. On an account with many zones they outnumber every other deletion, so they are recorded but not escalated.
+
+Cloudflare does not publish a list of audit log action types. This table covers the ones seen in practice; an action it does not name is stored as `info` with its original type in `raw_event`.
 
 ## Troubleshooting
 
-**`Authentication error (code: 10000)`** — token lacks the `Audit Logs Read` permission, or token is user-scoped on an account where the user has been removed. Recreate as account-scoped.
+**`Authentication error (code: 10000)`** — token lacks the `Audit Logs Read` permission, or its owner has been removed from the account. Recreate it as described above.
 
 **`Resource not found (code: 7003)`** — the account ID is wrong. Confirm against the dashboard sidebar — it is **not** the same as the zone ID.
 

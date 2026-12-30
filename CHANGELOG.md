@@ -346,6 +346,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Cloudflare audit events are read in the vocabulary Cloudflare writes.** The
+  connector compared action names against a spelling the API does not return,
+  so every event was `info` and none of the shipped Cloudflare detections
+  could match. Events now carry a flat `action` (`dns_record.delete`,
+  `waf_rule.disable`, `access_policy.create` with its `decision`), and token
+  creation, zone and DNS deletion, a disabled firewall rule and an Access
+  bypass are `high`. Certificate-validation records stay `info`. `title` and
+  `event_type` change to match, for example `cloudflare.dns_record.delete`
+  instead of `cloudflare.delete`. The zone-transfer rule still has no
+  counterpart in this log and does not fire from it.
+- **The Cloudflare connector reads every page.** A poll read the newest 100
+  events and dropped the rest of the window for good.
 - **Containment had no scenario for an AI agent's delegated actions.** The two
   delegation detections reached the containment playbook with no scenario and
   no identity to act on. Their alerts now name the agent's own principal, and
